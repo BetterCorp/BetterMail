@@ -1830,14 +1830,17 @@ public sealed class MainWindowViewModelTests
         }
     }
 
-    [Fact]
-    public async Task WebhookSyncKeepsLoadedPagesAndDoesNotAnimateOrQueueAnotherSync()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WebhookSyncKeepsLoadedPagesAndDoesNotAnimateOrQueueAnotherSync(bool loadOlderDuringRefresh)
     {
         var token = TestContext.Current.CancellationToken;
         var directory = Path.Combine(Path.GetTempPath(), $"bettermail-webhook-refresh-{Guid.NewGuid():N}");
         var account = new MailAccount("microsoft365", "account", "tenant", "person@example.com", "Person", ProviderCapabilities.Mail);
         var mailbox = new Mailbox(account.AccountId, account.EmailAddress, account.DisplayName);
-        var inbox = new MailFolder(mailbox.Id, "inbox", "Inbox", 0, 650, "inbox");
+        // An unclassified folder lets the test pause the mail view's read while sync is running.
+        var inbox = new MailFolder(mailbox.Id, "inbox", "Inbox", 0, 650);
         var newest = Message(mailbox.Id, inbox.ProviderId, "New mail", "Body") with { IsRead = true };
         var cached = Enumerable.Range(1, 650).Select(index => newest with
         {
@@ -1865,25 +1868,47 @@ public sealed class MainWindowViewModelTests
             var idleIcon = vm.SyncIcon;
 
             var refresh = vm.SyncWebhookAccountAsync(account);
+            Task? loadOlder = null;
             try
             {
                 await provider.Entered.Task.WaitAsync(token);
                 Assert.True(vm.IsSyncing);
                 Assert.Equal(idleIcon, vm.SyncIcon);
                 Assert.False(await vm.SyncWebhookAccountAsync(account));
+                if (loadOlderDuringRefresh)
+                {
+                    var readGate = (SemaphoreSlim)typeof(EncryptedMailStore).GetField("_folderReadGate",
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(store)!;
+                    var loadVersion = typeof(MainWindowViewModel).GetField("_messageLoadVersion",
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+                    var beforeRefresh = (int)loadVersion.GetValue(vm)!;
+                    await readGate.WaitAsync(token);
+                    try
+                    {
+                        provider.Release.TrySetResult();
+                        await WaitUntilAsync(() => (int)loadVersion.GetValue(vm)! != beforeRefresh, token);
+                        loadOlder = ((AsyncCommand)vm.LoadMoreMessagesCommand).ExecuteAsync();
+                        Assert.False(loadOlder.IsCompleted);
+                    }
+                    finally { readGate.Release(); }
+                }
             }
             finally { provider.Release.TrySetResult(); }
             Assert.True(await refresh.WaitAsync(token));
 
             Assert.Equal(1, provider.SyncCalls);
-            Assert.Equal(601, vm.Messages.Count);
+            if (loadOlder is null)
+            {
+                Assert.Equal(601, vm.Messages.Count);
+                Assert.Equal(selectedId, vm.Messages[^1].ProviderId);
+                loadOlder = ((AsyncCommand)vm.LoadMoreMessagesCommand).ExecuteAsync();
+            }
+            await loadOlder.WaitAsync(token);
+            Assert.Equal(651, vm.Messages.Count);
             Assert.Equal(newest.ProviderId, vm.Messages[0].ProviderId);
-            Assert.Equal(cached.Take(600).Select(message => message.ProviderId),
+            Assert.Equal(cached.Select(message => message.ProviderId),
                 vm.Messages.Skip(1).Select(message => message.ProviderId));
             Assert.Equal(selectedId, vm.SelectedMessage?.ProviderId);
-
-            await ((AsyncCommand)vm.LoadMoreMessagesCommand).ExecuteAsync();
-            Assert.Equal(651, vm.Messages.Count);
             Assert.False(vm.HasMoreMessages);
         }
         finally

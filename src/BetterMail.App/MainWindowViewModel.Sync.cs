@@ -127,10 +127,7 @@ public sealed partial class MainWindowViewModel
                     view.Running = true;
                     view.Detail = "Updating cached rows";
                     await LoadFoldersAsync();
-                    if (IsMailModule && !IsGlobalSearchOpen && !IsSearchResultsView)
-                    {
-                        await LoadMessagesAsync(showLoading: false);
-                    }
+                    await RefreshDisplayedMessagesAsync();
                     if (IsMailModule && SelectedMessage is { } selected)
                     {
                         await LoadConversationAsync(selected, _selectionVersion, CancellationToken.None);
