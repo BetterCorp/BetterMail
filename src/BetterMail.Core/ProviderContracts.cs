@@ -493,7 +493,10 @@ public sealed record MailPageCursor(DateTimeOffset ReceivedAt, long RowId);
 
 public sealed record MailPage(
     IReadOnlyList<MailMessage> Messages,
-    MailPageCursor? NextCursor);
+    MailPageCursor? NextCursor)
+{
+    public MailPageCursor? LastCursor { get; init; }
+}
 
 public interface IDraftStore
 {

@@ -1860,7 +1860,7 @@ public sealed class MainWindowViewModelTests
             await ((AsyncCommand)vm.LoadMoreMessagesCommand).ExecuteAsync();
             await ((AsyncCommand)vm.LoadMoreMessagesCommand).ExecuteAsync();
             Assert.Equal(600, vm.Messages.Count);
-            vm.SelectedMessage = vm.Messages[550];
+            vm.SelectedMessage = vm.Messages[^1];
             var selectedId = vm.SelectedMessage.ProviderId;
             var idleIcon = vm.SyncIcon;
 
@@ -1876,8 +1876,10 @@ public sealed class MainWindowViewModelTests
             Assert.True(await refresh.WaitAsync(token));
 
             Assert.Equal(1, provider.SyncCalls);
-            Assert.Equal(600, vm.Messages.Count);
+            Assert.Equal(601, vm.Messages.Count);
             Assert.Equal(newest.ProviderId, vm.Messages[0].ProviderId);
+            Assert.Equal(cached.Take(600).Select(message => message.ProviderId),
+                vm.Messages.Skip(1).Select(message => message.ProviderId));
             Assert.Equal(selectedId, vm.SelectedMessage?.ProviderId);
 
             await ((AsyncCommand)vm.LoadMoreMessagesCommand).ExecuteAsync();

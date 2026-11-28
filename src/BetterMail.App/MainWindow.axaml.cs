@@ -303,23 +303,29 @@ public sealed partial class MainWindow : Window
         finally { _updatingMessageSelection = false; }
     }
 
-    private (Vector Offset, MailMessage? Anchor, int AnchorIndex, double RowHeight)? _messageListScroll;
+    private (Vector Offset, MailMessage? Anchor, int AnchorIndex, double RowHeight, int InputVersion, int ContextVersion)? _messageListScroll;
     private int _messageListInputVersion;
-    private int _capturedMessageListInputVersion;
     private int _messageListReconcileVersion;
     private void CaptureMessageListScroll()
     {
         _messageListReconcileVersion++;
-        _messageListScroll = null;
-        if (_viewModel is { IsLoadingMessages: false } viewModel &&
-            MessageList.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault() is { } scroll)
+        if (_viewModel is not { IsLoadingMessages: false, IsMailModule: true, IsMessageListView: true } viewModel ||
+            MessageList.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault() is not { } scroll)
         {
-            var offset = scroll.Offset;
-            var rowHeight = viewModel.MessageRowHeight;
-            var index = (int)(offset.Y / rowHeight);
-            _messageListScroll = (offset, viewModel.Messages.ElementAtOrDefault(index), index, rowHeight);
+            _messageListScroll = null;
+            return;
         }
-        _capturedMessageListInputVersion = _messageListInputVersion;
+
+        var rowHeight = viewModel.MessageRowHeight;
+        var contextVersion = viewModel.MessageListContextVersion;
+        // Several updates may arrive before layout runs. Keep the original visible row across them.
+        if (_messageListScroll is { } pending && pending.InputVersion == _messageListInputVersion &&
+            pending.ContextVersion == contextVersion && pending.RowHeight == rowHeight) return;
+
+        var offset = scroll.Offset;
+        var index = (int)(offset.Y / rowHeight);
+        _messageListScroll = (offset, viewModel.Messages.ElementAtOrDefault(index), index, rowHeight,
+            _messageListInputVersion, contextVersion);
     }
 
     private void RestoreMessageListSelection()
@@ -338,19 +344,17 @@ public sealed partial class MainWindow : Window
         finally { _preservingMessageSelection = false; }
         if (_messageListScroll is { } snapshot)
         {
-            var version = _capturedMessageListInputVersion;
             var reconcileVersion = _messageListReconcileVersion;
             var viewModel = _viewModel;
-            var contextVersion = viewModel.MessageListContextVersion;
-            var module = viewModel.ActiveModule;
-            var search = viewModel.IsSearchResultsView;
             Avalonia.Threading.Dispatcher.UIThread.Post(() =>
             {
-                if (_messageListInputVersion == version && _messageListReconcileVersion == reconcileVersion &&
-                    ReferenceEquals(_viewModel, viewModel) && viewModel.MessageListContextVersion == contextVersion && viewModel.ActiveModule == module &&
-                    viewModel.IsSearchResultsView == search && !viewModel.IsLoadingMessages && MessageList.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault() is { } scroll)
+                if (_messageListReconcileVersion != reconcileVersion || !ReferenceEquals(_viewModel, viewModel)) return;
+                _messageListScroll = null;
+                if (_messageListInputVersion == snapshot.InputVersion && viewModel.MessageListContextVersion == snapshot.ContextVersion &&
+                    viewModel.IsMailModule && viewModel.IsMessageListView && !viewModel.IsLoadingMessages &&
+                    MessageList.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault() is { } scroll)
                 {
-                    var (offset, anchor, anchorIndex, rowHeight) = snapshot;
+                    var (offset, anchor, anchorIndex, rowHeight, _, _) = snapshot;
                     if (anchor is not null && offset.Y > 0 && rowHeight == viewModel.MessageRowHeight)
                     {
                         var currentAnchor = viewModel.Messages.FirstOrDefault(message =>
@@ -1057,6 +1061,7 @@ public sealed partial class MainWindow : Window
             AttachCalendarWorkspace(null);
         }
 
+        _messageListScroll = null;
         _viewModel = viewModel;
         if (_viewModel is not null)
         {
