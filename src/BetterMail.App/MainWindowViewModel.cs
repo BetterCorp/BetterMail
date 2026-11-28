@@ -72,6 +72,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     private string _mailSyncRange = "All mail";
     private bool _isLoadingAttachments;
     private bool _isSyncing;
+    private bool _animateSyncIcon;
     private int _syncRunning;
     private int _syncPending;
     private int _workspaceSyncRunning;
@@ -924,7 +925,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     public string ToggleReadText => SelectedMessage?.IsRead == true ? "Mark unread" : "Mark read";
     public string ToggleFlagText => SelectedMessage?.IsFlagged == true ? "Clear flag" : "Flag";
     public string TogglePinText => SelectedMessage?.IsPinned == true ? "Unpin" : "Pin";
-    public string SyncIcon => IsSyncing ? SyncFrames[_syncFrame] : "↻";
+    public string SyncIcon => IsSyncing && _animateSyncIcon ? SyncFrames[_syncFrame] : "↻";
     public string SyncButtonText => $"{SyncIcon} Sync";
     public bool HasSelectedAttachments => SelectedMessage?.HasAttachments == true;
     public bool HasMultipleAttachments => Attachments.Count > 1;
@@ -3002,16 +3003,29 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                     .Select(static folder => new MailFolderKey(folder.MailboxId, folder.ProviderId))
                     .ToArray();
             var filter = requestedFolder is null ? _unifiedFilter : MailMessageFilter.All;
+            var loadedCount = showLoading ? 0 : Messages.Count;
             var page = await _store.GetMessagesPageAsync(requestedFolders, cancellationToken: token, filter: filter);
+            var messages = page.Messages;
+            if (messages.Count < loadedCount && page.NextCursor is not null)
+            {
+                var loaded = messages.ToList();
+                while (loaded.Count < loadedCount && page.NextCursor is { } cursor)
+                {
+                    page = await _store.GetMessagesPageAsync(requestedFolders, cursor,
+                        pageSize: loadedCount - loaded.Count, cancellationToken: token, filter: filter);
+                    loaded.AddRange(page.Messages);
+                }
+                messages = loaded;
+            }
             if (loadVersion != _messageLoadVersion || requestedFolder != _selectedFolder || requestedModule != ActiveModule) return;
             _messagePageFolders = requestedFolders;
             _messagePageCursor = page.NextCursor;
-            ReconcileMessages(page.Messages);
+            ReconcileMessages(messages);
             RaiseMessageState();
             RaisePropertyChanged(nameof(HasMoreMessages));
             ((AsyncCommand)LoadMoreMessagesCommand).Refresh();
             IsLoadingMessages = false;
-            _ = RepairMissingSubjectsAsync(page.Messages);
+            _ = RepairMissingSubjectsAsync(messages);
             if (requestedFolder is null) _ = RefreshUnifiedCountsAsync(token);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }

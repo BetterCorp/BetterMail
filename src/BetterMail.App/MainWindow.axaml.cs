@@ -303,15 +303,22 @@ public sealed partial class MainWindow : Window
         finally { _updatingMessageSelection = false; }
     }
 
-    private Vector? _messageListScroll;
+    private (Vector Offset, MailMessage? Anchor, int AnchorIndex, double RowHeight)? _messageListScroll;
     private int _messageListInputVersion;
     private int _capturedMessageListInputVersion;
     private int _messageListReconcileVersion;
     private void CaptureMessageListScroll()
     {
         _messageListReconcileVersion++;
-        _messageListScroll = _viewModel?.IsLoadingMessages == false
-            ? MessageList.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault()?.Offset : null;
+        _messageListScroll = null;
+        if (_viewModel is { IsLoadingMessages: false } viewModel &&
+            MessageList.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault() is { } scroll)
+        {
+            var offset = scroll.Offset;
+            var rowHeight = viewModel.MessageRowHeight;
+            var index = (int)(offset.Y / rowHeight);
+            _messageListScroll = (offset, viewModel.Messages.ElementAtOrDefault(index), index, rowHeight);
+        }
         _capturedMessageListInputVersion = _messageListInputVersion;
     }
 
@@ -329,7 +336,7 @@ public sealed partial class MainWindow : Window
             foreach (var message in current) if (!selection.Contains(message)) selection.Add(message);
         }
         finally { _preservingMessageSelection = false; }
-        if (_messageListScroll is { } offset)
+        if (_messageListScroll is { } snapshot)
         {
             var version = _capturedMessageListInputVersion;
             var reconcileVersion = _messageListReconcileVersion;
@@ -342,7 +349,17 @@ public sealed partial class MainWindow : Window
                 if (_messageListInputVersion == version && _messageListReconcileVersion == reconcileVersion &&
                     ReferenceEquals(_viewModel, viewModel) && viewModel.MessageListContextVersion == contextVersion && viewModel.ActiveModule == module &&
                     viewModel.IsSearchResultsView == search && !viewModel.IsLoadingMessages && MessageList.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault() is { } scroll)
+                {
+                    var (offset, anchor, anchorIndex, rowHeight) = snapshot;
+                    if (anchor is not null && offset.Y > 0 && rowHeight == viewModel.MessageRowHeight)
+                    {
+                        var currentAnchor = viewModel.Messages.FirstOrDefault(message =>
+                            message.MailboxId == anchor.MailboxId && message.ProviderId == anchor.ProviderId);
+                        if (currentAnchor is not null)
+                            offset = new Vector(offset.X, offset.Y + (viewModel.Messages.IndexOf(currentAnchor) - anchorIndex) * rowHeight);
+                    }
                     scroll.Offset = offset;
+                }
             }, Avalonia.Threading.DispatcherPriority.Loaded);
         }
     }
@@ -1070,8 +1087,14 @@ public sealed partial class MainWindow : Window
             var primary = _viewModel?.SelectedMessage;
             if (primary is null) MessageList.SelectedItems?.Clear();
             else if (MessageList.SelectedItems?.OfType<MailMessage>().Any(message =>
-                message.MailboxId == primary.MailboxId && message.ProviderId == primary.ProviderId) != true)
-                MessageList.SelectedItem = primary;
+                message.MailboxId == primary.MailboxId && message.ProviderId == primary.ProviderId) != true &&
+                _viewModel?.Messages.FirstOrDefault(message =>
+                    message.MailboxId == primary.MailboxId && message.ProviderId == primary.ProviderId) is { } row)
+            {
+                MessageList.SelectedItem = row;
+                _messageListInputVersion++;
+                if (MessageList.IsEffectivelyVisible) MessageList.ScrollIntoView(row);
+            }
         }
         if (args.PropertyName is nameof(MainWindowViewModel.ShowMailSurface)
             or nameof(MainWindowViewModel.IsSettingsOpen)
