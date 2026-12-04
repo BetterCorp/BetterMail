@@ -489,7 +489,8 @@ public sealed partial class EncryptedMailStore(string databasePath, string key) 
         MailPageCursor? cursor = null,
         int pageSize = 200,
         CancellationToken cancellationToken = default,
-        MailMessageFilter filter = MailMessageFilter.All) =>
+        MailMessageFilter filter = MailMessageFilter.All,
+        MailPageCursor? through = null) =>
         WithFolderReadAsync(async connection =>
         {
             var messages = new List<MailMessage>();
@@ -521,24 +522,40 @@ public sealed partial class EncryptedMailStore(string databasePath, string key) 
 
             var limit = Math.Clamp(pageSize, 1, 500);
             command.Parameters.AddWithValue("$limit", limit);
+            var boundaryColumn = "";
+            if (through is not null)
+            {
+                boundaryColumn = ", (received_at > $through OR (received_at = $through AND rowid >= $throughRow))";
+                command.Parameters.AddWithValue("$through", through.ReceivedAt.ToString("O", CultureInfo.InvariantCulture));
+                command.Parameters.AddWithValue("$throughRow", through.RowId);
+            }
             command.CommandText = $"""
                 SELECT mailbox_id, provider_id, conversation_id, internet_message_id, folder_id, subject,
                        from_name, from_address, recipients_json, received_at, preview, NULL, is_html,
                        is_read, has_attachments, importance, categories_json, etag, is_flagged,
-                       cc_recipients_json, NULL, is_pinned, rowid
+                       cc_recipients_json, NULL, is_pinned, rowid{boundaryColumn}
                 FROM messages {(filters.Count == 0 ? "" : $"WHERE {string.Join(" AND ", filters)}")}
                 ORDER BY received_at DESC, rowid DESC LIMIT $limit;
                 """;
             await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            var hasOlderRows = false;
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
+                // Observe the first row beyond the boundary so Load Older can resume from the last returned row.
+                if (through is not null && !reader.GetBoolean(23))
+                {
+                    hasOlderRows = true;
+                    break;
+                }
                 messages.Add(ReadMessage(reader));
                 lastRowId = reader.GetInt64(22);
             }
 
+            var last = messages.Count > 0 ? new MailPageCursor(messages[^1].ReceivedAt, lastRowId) : null;
             return new MailPage(
                 messages,
-                messages.Count == limit ? new(messages[^1].ReceivedAt, lastRowId) : null);
+                hasOlderRows || messages.Count == limit ? last ?? cursor : null)
+                { LastCursor = last };
         }, cancellationToken);
 
     public Task<int> GetFilteredMessageCountAsync(

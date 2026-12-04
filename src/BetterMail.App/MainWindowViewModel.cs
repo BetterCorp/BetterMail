@@ -72,6 +72,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     private string _mailSyncRange = "All mail";
     private bool _isLoadingAttachments;
     private bool _isSyncing;
+    private bool _animateSyncIcon;
     private int _syncRunning;
     private int _syncPending;
     private int _workspaceSyncRunning;
@@ -161,6 +162,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     private bool _isLoadingMailStatistics;
     private int _errorVersion;
     private MailPageCursor? _messagePageCursor;
+    private MailPageCursor? _messagePageBoundary;
+    private readonly SemaphoreSlim _messagePagingGate = new(1, 1);
     private IReadOnlyList<MailFolderKey> _messagePageFolders = [];
     private bool _isLoadingMoreMessages;
     private RecipientDirectoryCache? _recipientDirectory;
@@ -803,6 +806,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         {
             if (SetProperty(ref _isDraftsView, value))
             {
+                MessageListContextVersion++;
                 RaisePropertyChanged(nameof(IsMessageListView));
                 RaisePropertyChanged(nameof(CurrentFolderName));
                 RaisePropertyChanged(nameof(IsUnifiedInbox));
@@ -940,7 +944,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     public string ToggleReadText => SelectedMessage?.IsRead == true ? "Mark unread" : "Mark read";
     public string ToggleFlagText => SelectedMessage?.IsFlagged == true ? "Clear flag" : "Flag";
     public string TogglePinText => SelectedMessage?.IsPinned == true ? "Unpin" : "Pin";
-    public string SyncIcon => IsSyncing ? SyncFrames[_syncFrame] : "↻";
+    public string SyncIcon => IsSyncing && _animateSyncIcon ? SyncFrames[_syncFrame] : "↻";
     public string SyncButtonText => $"{SyncIcon} Sync";
     public bool HasSelectedAttachments => SelectedMessage?.HasAttachments == true;
     public bool HasMultipleAttachments => Attachments.Count > 1;
@@ -974,6 +978,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             {
                 _messageLoadCancellation?.Cancel();
                 ++_messageLoadVersion;
+                MessageListContextVersion++;
                 IsLoadingMessages = false;
             }
             WorkspaceSearchResults = [];
@@ -1121,6 +1126,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         {
             if (SetProperty(ref _isSearchResultsView, value))
             {
+                MessageListContextVersion++;
                 RaisePropertyChanged(nameof(MessageRowHeight));
                 RaisePropertyChanged(nameof(CurrentFolderName));
                 RaisePropertyChanged(nameof(IsUnifiedInbox));
@@ -2976,9 +2982,11 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         MailMessage? selected,
         IReadOnlyList<MailMessage>? results = null)
     {
+        MessageListContextVersion++;
         _messageLoadCancellation?.Cancel();
         ++_messageLoadVersion;
         _messagePageCursor = null;
+        _messagePageBoundary = null;
         IsLoadingMessages = false;
         IsGlobalSearchOpen = false;
         IsSettingsOpen = false;
@@ -3026,7 +3034,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     }
 
     private int _messageLoadVersion;
-    internal int MessageListContextVersion => _messageLoadVersion;
+    internal int MessageListContextVersion { get; private set; }
     private CancellationTokenSource? _messageLoadCancellation;
     private bool _isLoadingMessages;
     public bool IsLoadingMessages
@@ -3044,9 +3052,15 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         _messageLoadCancellation?.Dispose();
         var cancellation = _messageLoadCancellation = new CancellationTokenSource();
         var token = cancellation.Token;
-        if (showLoading) IsLoadingMessages = true;
+        if (showLoading)
+        {
+            MessageListContextVersion++;
+            _messagePageBoundary = null;
+            IsLoadingMessages = true;
+        }
         try
         {
+            var contextVersion = MessageListContextVersion;
             var requestedFolder = _selectedFolder;
             var requestedModule = ActiveModule;
             if (_store is null)
@@ -3056,9 +3070,10 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             if (IsSearchResultsView && _displayedMailQuery is { } displayedQuery)
             {
                 _messagePageCursor = null;
+                _messagePageBoundary = null;
                 var found = await _store.SearchFilteredMailAsync(displayedQuery, _displayedMailFolders, 500, token,
                     _displayedMailAccount?.AccountId, _displayedMailAccount?.MailboxId, includeUnknownFolders: displayedQuery.Values("in").Count == 0 && displayedQuery.Values("notin").Count == 0, knownFolders: Folders.Select(folder => new MailFolderKey(folder.MailboxId, folder.ProviderId)).ToArray(), allowedMailboxIds: _displayedMailMailboxIds);
-                if (loadVersion != _messageLoadVersion) return;
+                if (loadVersion != _messageLoadVersion || contextVersion != MessageListContextVersion) return;
                 ReconcileMessages(found);
                 RaiseMessageState();
                 RaisePropertyChanged(nameof(HasMoreMessages));
@@ -3071,16 +3086,35 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                     .Select(static folder => new MailFolderKey(folder.MailboxId, folder.ProviderId))
                     .ToArray();
             var filter = requestedFolder is null ? _unifiedFilter : MailMessageFilter.All;
+            var through = !showLoading && !IsLoadingMessages ? _messagePageBoundary : null;
             var page = await _store.GetMessagesPageAsync(requestedFolders, cancellationToken: token, filter: filter);
-            if (loadVersion != _messageLoadVersion || requestedFolder != _selectedFolder || requestedModule != ActiveModule) return;
+            var messages = page.Messages;
+            var boundary = page.LastCursor;
+            if (through is not null && page.NextCursor is not null)
+            {
+                const int refreshPageSize = 500;
+                var loaded = messages.ToList();
+                while (page.NextCursor is { } cursor)
+                {
+                    page = await _store.GetMessagesPageAsync(requestedFolders, cursor,
+                        pageSize: refreshPageSize, cancellationToken: token, filter: filter, through: through);
+                    loaded.AddRange(page.Messages);
+                    boundary = page.LastCursor ?? boundary;
+                    if (page.Messages.Count < refreshPageSize) break;
+                }
+                messages = loaded;
+            }
+            if (loadVersion != _messageLoadVersion || contextVersion != MessageListContextVersion ||
+                requestedFolder != _selectedFolder || requestedModule != ActiveModule) return;
             _messagePageFolders = requestedFolders;
             _messagePageCursor = page.NextCursor;
-            ReconcileMessages(page.Messages);
+            _messagePageBoundary = boundary;
+            ReconcileMessages(messages);
             RaiseMessageState();
             RaisePropertyChanged(nameof(HasMoreMessages));
             ((AsyncCommand)LoadMoreMessagesCommand).Refresh();
             IsLoadingMessages = false;
-            _ = RepairMissingSubjectsAsync(page.Messages);
+            _ = RepairMissingSubjectsAsync(messages);
             if (requestedFolder is null) _ = RefreshUnifiedCountsAsync(token);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -3090,6 +3124,17 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         }
     }
 
+    private async Task RefreshDisplayedMessagesAsync()
+    {
+        await _messagePagingGate.WaitAsync();
+        try
+        {
+            if (IsMailModule && !IsGlobalSearchOpen && !IsSearchResultsView && !IsLoadingMessages)
+                await LoadMessagesAsync(showLoading: false);
+        }
+        finally { _messagePagingGate.Release(); }
+    }
+
     private async Task LoadMoreMessagesAsync()
     {
         if (_store is null || _messagePageCursor is null || _isLoadingMoreMessages)
@@ -3097,16 +3142,21 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             return;
         }
         _isLoadingMoreMessages = true;
-        var loadVersion = _messageLoadVersion;
-        var requestedFolder = _selectedFolder;
-        var requestedModule = ActiveModule;
+        var contextVersion = MessageListContextVersion;
         ((AsyncCommand)LoadMoreMessagesCommand).Refresh();
+        await _messagePagingGate.WaitAsync();
         try
         {
-            var filter = _selectedFolder is null ? _unifiedFilter : MailMessageFilter.All;
-            var page = await _store.GetMessagesPageAsync(_messagePageFolders, _messagePageCursor, filter: filter);
-            if (loadVersion != _messageLoadVersion || requestedFolder != _selectedFolder || requestedModule != ActiveModule) return;
+            if (contextVersion != MessageListContextVersion || _messagePageCursor is not { } cursor) return;
+            var loadVersion = _messageLoadVersion;
+            var requestedFolder = _selectedFolder;
+            var requestedModule = ActiveModule;
+            var filter = requestedFolder is null ? _unifiedFilter : MailMessageFilter.All;
+            var page = await _store.GetMessagesPageAsync(_messagePageFolders, cursor, filter: filter);
+            if (loadVersion != _messageLoadVersion || contextVersion != MessageListContextVersion ||
+                requestedFolder != _selectedFolder || requestedModule != ActiveModule) return;
             _messagePageCursor = page.NextCursor;
+            _messagePageBoundary = page.LastCursor ?? _messagePageBoundary;
             ReconcileMessages(Messages.Concat(page.Messages).DistinctBy(MessageKey).ToArray());
             RaiseMessageState();
             RaisePropertyChanged(nameof(HasMoreMessages));
@@ -3114,6 +3164,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         finally
         {
             _isLoadingMoreMessages = false;
+            _messagePagingGate.Release();
             ((AsyncCommand)LoadMoreMessagesCommand).Refresh();
         }
     }
@@ -3228,6 +3279,11 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         if (ReferenceEquals(_selectedFolder, folder))
         {
             return;
+        }
+        if ((_selectedFolder?.MailboxId, _selectedFolder?.ProviderId) != (folder?.MailboxId, folder?.ProviderId))
+        {
+            MessageListContextVersion++;
+            _messagePageBoundary = null;
         }
         if (_selectedFolder is not null) _selectedFolder.IsSelected = false;
         _selectedFolder = folder;

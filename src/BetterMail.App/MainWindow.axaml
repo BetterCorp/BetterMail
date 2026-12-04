@@ -547,6 +547,7 @@
                      HorizontalAlignment="Center" VerticalAlignment="Top" Margin="12" ZIndex="1" />
           <ListBox x:Name="MessageList" ItemsSource="{Binding Messages}"
                    SelectionMode="Multiple"
+                   AutoScrollToSelectedItem="False"
                    IsVisible="{Binding IsMessageListView}"
                    Background="Transparent"
                    BorderThickness="0"

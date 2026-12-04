@@ -1542,6 +1542,62 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
+    public async Task OpeningMailSearchDiscardsAPendingOlderFolderPage()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var directory = Path.Combine(Path.GetTempPath(), $"bettermail-search-paging-{Guid.NewGuid():N}");
+        try
+        {
+            await using var store = new EncryptedMailStore(Path.Combine(directory, "mail.db"), new string('A', 64));
+            await store.InitializeAsync(token);
+            var account = new MailAccount("microsoft365", "account", "tenant", "mail@example.test", "Mail", ProviderCapabilities.Mail);
+            var mailbox = new Mailbox(account.AccountId, account.EmailAddress, account.DisplayName);
+            var inbox = new MailFolder(mailbox.Id, "inbox", "Inbox", 0, 201, "inbox");
+            var match = Message(mailbox.Id, inbox.ProviderId, "Searchneedle", "Matching body") with { IsRead = true };
+            var messages = Enumerable.Range(1, 200).Select(index => match with
+            {
+                ProviderId = $"older-{index}",
+                Subject = "Earlier message",
+                ReceivedAt = match.ReceivedAt.AddMinutes(-index)
+            }).Prepend(match).ToArray();
+            await store.SaveAccountAsync(account, token);
+            await store.SaveMailboxAsync(mailbox, token);
+            await store.SaveFoldersAsync(mailbox.Id, [inbox], token);
+            await store.ApplySyncPageAsync("seed", new(messages, null, false), token);
+            var vm = new MainWindowViewModel(store, directory, _ => { }, _ => { }, null);
+            vm.Accounts.Add(account);
+            vm.Mailboxes.Add(mailbox);
+            vm.Folders.Add(new(inbox, account.DisplayName));
+            await ((AsyncCommand)vm.ShowUnifiedInboxCommand).ExecuteAsync();
+            Assert.True(vm.HasMoreMessages);
+
+            var gate = (SemaphoreSlim)typeof(EncryptedMailStore).GetField("_folderReadGate",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(store)!;
+            await gate.WaitAsync(token);
+            Task? pendingPage = null;
+            try
+            {
+                pendingPage = ((AsyncCommand)vm.LoadMoreMessagesCommand).ExecuteAsync();
+                Assert.False(pendingPage.IsCompleted);
+                vm.SearchText = "type:mail Searchneedle";
+                await ((AsyncCommand)vm.SearchCommand).ExecuteAsync().WaitAsync(TimeSpan.FromSeconds(5), token);
+                await ((AsyncCommand)vm.OpenAllGlobalMailResultsCommand).ExecuteAsync();
+                Assert.True(vm.IsSearchResultsView);
+                Assert.False(vm.HasMoreMessages);
+                Assert.Equal(match.ProviderId, Assert.Single(vm.Messages).ProviderId);
+            }
+            finally
+            {
+                gate.Release();
+                if (pendingPage is not null) await pendingPage.WaitAsync(token);
+            }
+            Assert.Equal(match.ProviderId, Assert.Single(vm.Messages).ProviderId);
+            Assert.Equal(match.ProviderId, vm.SelectedMessage?.ProviderId);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
     public async Task CompletedDriveSearchOpensWhileTheFirstDirectoryLoads()
     {
         var token = TestContext.Current.CancellationToken;
@@ -1934,6 +1990,93 @@ public sealed class MainWindowViewModelTests
             {
                 Directory.Delete(directory, recursive: true);
             }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WebhookSyncKeepsLoadedPagesAndDoesNotAnimateOrQueueAnotherSync(bool loadOlderDuringRefresh)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var directory = Path.Combine(Path.GetTempPath(), $"bettermail-webhook-refresh-{Guid.NewGuid():N}");
+        var account = new MailAccount("microsoft365", "account", "tenant", "person@example.com", "Person", ProviderCapabilities.Mail);
+        var mailbox = new Mailbox(account.AccountId, account.EmailAddress, account.DisplayName);
+        // An unclassified folder lets the test pause the mail view's read while sync is running.
+        var inbox = new MailFolder(mailbox.Id, "inbox", "Inbox", 0, 650);
+        var newest = Message(mailbox.Id, inbox.ProviderId, "New mail", "Body") with { IsRead = true };
+        var cached = Enumerable.Range(1, 650).Select(index => newest with
+        {
+            ProviderId = $"cached-{index}",
+            ReceivedAt = newest.ReceivedAt.AddMinutes(-index)
+        }).ToArray();
+        var provider = new BlockingSyncProvider(inbox, newest);
+        try
+        {
+            await using var store = new EncryptedMailStore(Path.Combine(directory, "mail.db"), new string('A', 64));
+            await store.InitializeAsync(token);
+            await store.SaveAccountAsync(account, token);
+            await store.SaveMailboxAsync(mailbox, token);
+            await store.SaveFoldersAsync(mailbox.Id, [inbox], token);
+            await store.ApplySyncPageAsync("cached", new MailSyncPage(cached, null, false), token);
+            var vm = new MainWindowViewModel(store, directory, _ => { }, _ => { }, null, provider);
+            vm.Accounts.Add(account);
+            vm.Mailboxes.Add(mailbox);
+            await ((AsyncCommand)vm.ShowUnifiedInboxCommand).ExecuteAsync();
+            await ((AsyncCommand)vm.LoadMoreMessagesCommand).ExecuteAsync();
+            await ((AsyncCommand)vm.LoadMoreMessagesCommand).ExecuteAsync();
+            Assert.Equal(600, vm.Messages.Count);
+            vm.SelectedMessage = vm.Messages[^1];
+            var selectedId = vm.SelectedMessage.ProviderId;
+            var idleIcon = vm.SyncIcon;
+
+            var refresh = vm.SyncWebhookAccountAsync(account);
+            Task? loadOlder = null;
+            try
+            {
+                await provider.Entered.Task.WaitAsync(token);
+                Assert.True(vm.IsSyncing);
+                Assert.Equal(idleIcon, vm.SyncIcon);
+                Assert.False(await vm.SyncWebhookAccountAsync(account));
+                if (loadOlderDuringRefresh)
+                {
+                    var readGate = (SemaphoreSlim)typeof(EncryptedMailStore).GetField("_folderReadGate",
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(store)!;
+                    var loadVersion = typeof(MainWindowViewModel).GetField("_messageLoadVersion",
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+                    var beforeRefresh = (int)loadVersion.GetValue(vm)!;
+                    await readGate.WaitAsync(token);
+                    try
+                    {
+                        provider.Release.TrySetResult();
+                        await WaitUntilAsync(() => (int)loadVersion.GetValue(vm)! != beforeRefresh, token);
+                        loadOlder = ((AsyncCommand)vm.LoadMoreMessagesCommand).ExecuteAsync();
+                        Assert.False(loadOlder.IsCompleted);
+                    }
+                    finally { readGate.Release(); }
+                }
+            }
+            finally { provider.Release.TrySetResult(); }
+            Assert.True(await refresh.WaitAsync(token));
+
+            Assert.Equal(1, provider.SyncCalls);
+            if (loadOlder is null)
+            {
+                Assert.Equal(601, vm.Messages.Count);
+                Assert.Equal(selectedId, vm.Messages[^1].ProviderId);
+                loadOlder = ((AsyncCommand)vm.LoadMoreMessagesCommand).ExecuteAsync();
+            }
+            await loadOlder.WaitAsync(token);
+            Assert.Equal(651, vm.Messages.Count);
+            Assert.Equal(newest.ProviderId, vm.Messages[0].ProviderId);
+            Assert.Equal(cached.Select(message => message.ProviderId),
+                vm.Messages.Skip(1).Select(message => message.ProviderId));
+            Assert.Equal(selectedId, vm.SelectedMessage?.ProviderId);
+            Assert.False(vm.HasMoreMessages);
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
         }
     }
 

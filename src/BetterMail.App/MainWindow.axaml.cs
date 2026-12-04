@@ -303,16 +303,29 @@ public sealed partial class MainWindow : Window
         finally { _updatingMessageSelection = false; }
     }
 
-    private Vector? _messageListScroll;
+    private (Vector Offset, MailMessage? Anchor, int AnchorIndex, double RowHeight, int InputVersion, int ContextVersion)? _messageListScroll;
     private int _messageListInputVersion;
-    private int _capturedMessageListInputVersion;
     private int _messageListReconcileVersion;
     private void CaptureMessageListScroll()
     {
         _messageListReconcileVersion++;
-        _messageListScroll = _viewModel?.IsLoadingMessages == false
-            ? MessageList.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault()?.Offset : null;
-        _capturedMessageListInputVersion = _messageListInputVersion;
+        if (_viewModel is not { IsLoadingMessages: false, IsMailModule: true, IsMessageListView: true } viewModel ||
+            MessageList.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault() is not { } scroll)
+        {
+            _messageListScroll = null;
+            return;
+        }
+
+        var rowHeight = viewModel.MessageRowHeight;
+        var contextVersion = viewModel.MessageListContextVersion;
+        // Several updates may arrive before layout runs. Keep the original visible row across them.
+        if (_messageListScroll is { } pending && pending.InputVersion == _messageListInputVersion &&
+            pending.ContextVersion == contextVersion && pending.RowHeight == rowHeight) return;
+
+        var offset = scroll.Offset;
+        var index = (int)(offset.Y / rowHeight);
+        _messageListScroll = (offset, viewModel.Messages.ElementAtOrDefault(index), index, rowHeight,
+            _messageListInputVersion, contextVersion);
     }
 
     private void RestoreMessageListSelection()
@@ -329,20 +342,28 @@ public sealed partial class MainWindow : Window
             foreach (var message in current) if (!selection.Contains(message)) selection.Add(message);
         }
         finally { _preservingMessageSelection = false; }
-        if (_messageListScroll is { } offset)
+        if (_messageListScroll is { } snapshot)
         {
-            var version = _capturedMessageListInputVersion;
             var reconcileVersion = _messageListReconcileVersion;
             var viewModel = _viewModel;
-            var contextVersion = viewModel.MessageListContextVersion;
-            var module = viewModel.ActiveModule;
-            var search = viewModel.IsSearchResultsView;
             Avalonia.Threading.Dispatcher.UIThread.Post(() =>
             {
-                if (_messageListInputVersion == version && _messageListReconcileVersion == reconcileVersion &&
-                    ReferenceEquals(_viewModel, viewModel) && viewModel.MessageListContextVersion == contextVersion && viewModel.ActiveModule == module &&
-                    viewModel.IsSearchResultsView == search && !viewModel.IsLoadingMessages && MessageList.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault() is { } scroll)
+                if (_messageListReconcileVersion != reconcileVersion || !ReferenceEquals(_viewModel, viewModel)) return;
+                _messageListScroll = null;
+                if (_messageListInputVersion == snapshot.InputVersion && viewModel.MessageListContextVersion == snapshot.ContextVersion &&
+                    viewModel.IsMailModule && viewModel.IsMessageListView && !viewModel.IsLoadingMessages &&
+                    MessageList.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault() is { } scroll)
+                {
+                    var (offset, anchor, anchorIndex, rowHeight, _, _) = snapshot;
+                    if (anchor is not null && offset.Y > 0 && rowHeight == viewModel.MessageRowHeight)
+                    {
+                        var currentAnchor = viewModel.Messages.FirstOrDefault(message =>
+                            message.MailboxId == anchor.MailboxId && message.ProviderId == anchor.ProviderId);
+                        if (currentAnchor is not null)
+                            offset = new Vector(offset.X, offset.Y + (viewModel.Messages.IndexOf(currentAnchor) - anchorIndex) * rowHeight);
+                    }
                     scroll.Offset = offset;
+                }
             }, Avalonia.Threading.DispatcherPriority.Loaded);
         }
     }
@@ -1040,6 +1061,7 @@ public sealed partial class MainWindow : Window
             AttachCalendarWorkspace(null);
         }
 
+        _messageListScroll = null;
         _viewModel = viewModel;
         if (_viewModel is not null)
         {
@@ -1070,8 +1092,14 @@ public sealed partial class MainWindow : Window
             var primary = _viewModel?.SelectedMessage;
             if (primary is null) MessageList.SelectedItems?.Clear();
             else if (MessageList.SelectedItems?.OfType<MailMessage>().Any(message =>
-                message.MailboxId == primary.MailboxId && message.ProviderId == primary.ProviderId) != true)
-                MessageList.SelectedItem = primary;
+                message.MailboxId == primary.MailboxId && message.ProviderId == primary.ProviderId) != true &&
+                _viewModel?.Messages.FirstOrDefault(message =>
+                    message.MailboxId == primary.MailboxId && message.ProviderId == primary.ProviderId) is { } row)
+            {
+                MessageList.SelectedItem = row;
+                _messageListInputVersion++;
+                if (MessageList.IsEffectivelyVisible) MessageList.ScrollIntoView(row);
+            }
         }
         if (args.PropertyName is nameof(MainWindowViewModel.ShowMailSurface)
             or nameof(MainWindowViewModel.IsSettingsOpen)

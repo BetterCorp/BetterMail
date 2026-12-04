@@ -187,6 +187,25 @@ internal static partial class Program
             throw new InvalidOperationException("Mail list lost its selected row after a state update.");
         Console.WriteLine("Mail list selection survives full reconciliation and single-message state updates.");
         await Shot("mail-list-stable-selection-light");
+        var olderMessages = Enumerable.Range(1, 50).Select(index => previewMessages[^1] with
+        {
+            ProviderId = $"older-{index}",
+            ReceivedAt = previewMessages[^1].ReceivedAt.AddMinutes(-index)
+        });
+        reconcileList.Invoke(vm, [previewMessages.Concat(olderMessages).ToArray()]);
+        await Task.Delay(100);
+        var mailScroll = list.GetVisualDescendants().OfType<ScrollViewer>().First();
+        mailScroll.Offset = new Vector(0, 20 * vm.MessageRowHeight + 8);
+        await Task.Delay(100);
+        var scrollBeforeInsert = mailScroll.Offset.Y;
+        var firstIncoming = previewMessages[0] with { ProviderId = "first-incoming", ReceivedAt = previewMessages[0].ReceivedAt.AddMinutes(1) };
+        var secondIncoming = firstIncoming with { ProviderId = "second-incoming", ReceivedAt = firstIncoming.ReceivedAt.AddMinutes(1) };
+        reconcileList.Invoke(vm, [vm.Messages.Prepend(firstIncoming).ToArray()]);
+        reconcileList.Invoke(vm, [vm.Messages.Prepend(secondIncoming).ToArray()]);
+        await Task.Delay(100);
+        if (Math.Abs(mailScroll.Offset.Y - scrollBeforeInsert - 2 * vm.MessageRowHeight) > 1)
+            throw new InvalidOperationException("Back-to-back mail updates moved the visible row.");
+        mailScroll.Offset = new Vector(0, 0);
         reconcileList.Invoke(vm, [previewMessages]);
 
         var opening = (Task)typeof(MainWindow).GetMethod("OpenMessagePreviewAsync", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(window, [previewMessages[3]])!;

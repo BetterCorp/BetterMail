@@ -55,7 +55,7 @@ public sealed partial class MainWindowViewModel
 
     private async Task SyncAsync() => await SyncAccountsAsync();
 
-    private Task<bool> SyncWebhookAccountAsync(MailAccount account) => SyncAccountsAsync(account);
+    internal Task<bool> SyncWebhookAccountAsync(MailAccount account) => SyncAccountsAsync(account);
 
     private async Task<bool> SyncAccountsAsync(MailAccount? webhookAccount = null)
     {
@@ -65,7 +65,9 @@ public sealed partial class MainWindowViewModel
         {
             return false;
         }
-        Interlocked.Exchange(ref _syncPending, 1);
+        var fullSync = webhookAccount is null;
+        // The webhook worker already retains pending deliveries until a scoped refresh succeeds.
+        if (fullSync) Interlocked.Exchange(ref _syncPending, 1);
         if (Interlocked.CompareExchange(ref _syncRunning, 1, 0) != 0)
         {
             return false;
@@ -73,10 +75,11 @@ public sealed partial class MainWindowViewModel
 
         StopContactPhotoSync();
         BeginSyncOutcome();
+        _animateSyncIcon = fullSync;
         IsSyncing = true;
         Status = "Syncing mail...";
         Error = null;
-        var animation = AnimateSyncIconAsync();
+        var animation = fullSync ? AnimateSyncIconAsync() : Task.CompletedTask;
         var mailFailures = new ConcurrentQueue<string>();
         SyncSteps.Clear();
         var sends = new SyncStep("Send queued mail");
@@ -90,7 +93,7 @@ public sealed partial class MainWindowViewModel
         {
             do
             {
-                Interlocked.Exchange(ref _syncPending, 0);
+                if (fullSync) Interlocked.Exchange(ref _syncPending, 0);
                 // User-requested work takes priority over background mailbox refreshes.
                 // Repeat this for pending passes so sends queued during sync go first next time.
                 await RunSyncStepAsync(sends, ProcessOutboxAsync);
@@ -100,10 +103,8 @@ public sealed partial class MainWindowViewModel
                 if (BusyActions.Any(action => action.Kind != MailActionKind.Send && action.Error is not null))
                     actions.Detail = "Needs attention — review Busy";
                 var engine = new SyncEngine(provider, store);
-                var scopedAccount = webhookAccount;
-                webhookAccount = null; // Any additional full-sync request must retain its full scope.
-                var mailboxes = Mailboxes.Where(mailbox => scopedAccount is null ||
-                    (mailbox.AccountId == scopedAccount.AccountId && !mailbox.IsShared)).ToArray();
+                var mailboxes = Mailboxes.Where(mailbox => webhookAccount is null ||
+                    (mailbox.AccountId == webhookAccount.AccountId && !mailbox.IsShared)).ToArray();
                 await RunSyncStepAsync(mail, async () =>
                 {
                     var work = (from account in Accounts.ToArray()
@@ -126,10 +127,7 @@ public sealed partial class MainWindowViewModel
                     view.Running = true;
                     view.Detail = "Updating cached rows";
                     await LoadFoldersAsync();
-                    if (IsMailModule && !IsGlobalSearchOpen && !IsSearchResultsView)
-                    {
-                        await LoadMessagesAsync(showLoading: false);
-                    }
+                    await RefreshDisplayedMessagesAsync();
                     if (IsMailModule && SelectedMessage is { } selected)
                     {
                         await LoadConversationAsync(selected, _selectionVersion, CancellationToken.None);
@@ -146,7 +144,7 @@ public sealed partial class MainWindowViewModel
                 }
                 finally { view.Running = false; }
             }
-            while (Volatile.Read(ref _syncPending) != 0);
+            while (fullSync && Volatile.Read(ref _syncPending) != 0);
             view.Running = false;
             if (!view.Detail.StartsWith("Failed:", StringComparison.Ordinal)) view.Detail = "Complete";
             view.Progress = 100;
@@ -181,7 +179,8 @@ public sealed partial class MainWindowViewModel
                 _ = SyncAsync();
             }
             else StartContactPhotoSync();
-            Tunnels.NotifySyncIdle();
+            // Waking after a webhook refresh would immediately retry any failed delivery.
+            if (fullSync) Tunnels.NotifySyncIdle();
         }
         return mailFailures.IsEmpty;
     }
