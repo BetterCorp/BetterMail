@@ -1521,15 +1521,32 @@ public sealed class MainWindowViewModelTests
             await store.UpsertWorkspaceItemsAsync("drive-file", account.AccountId, "index",
                 driveMatches.Append(new("old", "Planning old.docx", 1024, null, account.AccountId, ParentPath: "/Projects/Old")).ToArray(),
                 static file => file.ProviderId, static file => file.Name, cancellationToken);
-            viewModel.SearchText = "type:drive Planning account:account in:Projects notin:{Projects/Old}";
+            var otherDriveMatch = new CloudFile("other-active", "Planning other.docx", 1024, null,
+                secondAccount.AccountId, ParentPath: "/Projects/Active");
+            await store.UpsertWorkspaceItemsAsync("drive-file", secondAccount.AccountId, "index", [otherDriveMatch],
+                static file => file.ProviderId, static file => file.Name, cancellationToken);
+            viewModel.SearchText = "type:drive Planning account:account account:second in:Projects notin:{Projects/Old}";
             await ((AsyncCommand)viewModel.SearchCommand).ExecuteAsync();
             Assert.Equal(40, viewModel.GlobalSearchResults.Count);
             await ((AsyncCommand)viewModel.SubmitGlobalSearchCommand).ExecuteAsync();
             Assert.Equal("Drive", viewModel.ActiveModule);
             Assert.Empty(viewModel.WorkspaceSearchResults);
-            Assert.Equal("Planning", viewModel.DriveWorkspace.SearchQuery);
-            Assert.Equal(driveMatches.Select(file => file.ProviderId).Order(),
-                viewModel.DriveWorkspace.SearchResults.Select(result => result.File.ProviderId).Order());
+            var drive = viewModel.DriveWorkspace;
+            Assert.Equal("Planning", drive.SearchQuery);
+            var expectedDriveIds = driveMatches.Append(otherDriveMatch).Select(file => file.ProviderId).Order().ToArray();
+            Assert.Equal(expectedDriveIds, drive.SearchResults.Select(result => result.File.ProviderId).Order());
+
+            await ((AsyncCommand)viewModel.SearchCommand).ExecuteAsync();
+            var otherResult = Assert.Single(viewModel.GlobalSearchResults, result =>
+                result.Value is CloudFile file && file.ProviderId == otherDriveMatch.ProviderId);
+            await ((AsyncCommand<GlobalSearchResult>)viewModel.OpenGlobalSearchResultCommand).ExecuteAsync(otherResult);
+            Assert.Equal(expectedDriveIds, drive.SearchResults.Select(result => result.File.ProviderId).Order());
+            Assert.Equal(otherDriveMatch, drive.SelectedSearchResult?.File);
+
+            await ((AsyncCommand)viewModel.SearchCommand).ExecuteAsync();
+            await ((AsyncCommand<GlobalSearchResult>)viewModel.OpenGlobalSearchGroupCommand).ExecuteAsync(otherResult);
+            Assert.Equal(otherDriveMatch, Assert.Single(drive.SearchResults).File);
+            Assert.Equal(secondAccount.AccountId, drive.SelectedAccountFilter?.Account?.AccountId);
         }
         finally
         {
@@ -1598,9 +1615,10 @@ public sealed class MainWindowViewModelTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task CompletedDriveSearchOpensWhileTheFirstDirectoryLoads(bool driveAlreadyOpening)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task CompletedDriveSearchOpensWhileTheFirstDirectoryLoads(bool driveAlreadyOpening, bool searchAgain)
     {
         var token = TestContext.Current.CancellationToken;
         var directory = Path.Combine(Path.GetTempPath(), $"bettermail-drive-search-{Guid.NewGuid():N}");
@@ -1625,6 +1643,7 @@ public sealed class MainWindowViewModelTests
                 : Task.CompletedTask;
             var submit = ((AsyncCommand)vm.SubmitGlobalSearchCommand).ExecuteAsync();
             DriveWorkspaceViewModel drive;
+            var expectedFileId = file.ProviderId;
             try
             {
                 Assert.False(submit.IsCompleted);
@@ -1634,6 +1653,13 @@ public sealed class MainWindowViewModelTests
                 Assert.True(drive.IsNavigating);
                 Assert.True(drive.IsSearchMode);
                 Assert.Equal(file, Assert.Single(drive.SearchResults).File);
+                if (searchAgain)
+                {
+                    drive.SearchQuery = "Planning";
+                    await ((AsyncCommand)drive.SearchCommand).ExecuteAsync();
+                    expectedFileId = "planning-file";
+                    Assert.Equal(expectedFileId, Assert.Single(drive.SearchResults).File.ProviderId);
+                }
             }
             finally
             {
@@ -1642,7 +1668,7 @@ public sealed class MainWindowViewModelTests
             }
             Assert.True(drive.IsSearchMode);
             Assert.NotNull(drive.SelectedDirectory);
-            Assert.Equal(file, Assert.Single(drive.SearchResults).File);
+            Assert.Equal(expectedFileId, Assert.Single(drive.SearchResults).File.ProviderId);
             await ((AsyncCommand)drive.ClearSearchCommand).ExecuteAsync();
             Assert.False(drive.IsSearchMode);
             Assert.Equal("plan.txt", Assert.Single(drive.CurrentItems).Item.Name);

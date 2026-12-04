@@ -2890,13 +2890,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                     TasksWorkspace.SearchCommand.Execute(null);
                 }
                 break;
-            case "Drive":
-                await ShowWorkspaceModuleAsync("Drive");
-                if (DriveWorkspace is not null)
-                {
-                    DriveWorkspace.SearchQuery = SearchQuery.Parse(query).Text;
-                    await ((AsyncCommand)DriveWorkspace.SearchCommand).ExecuteAsync();
-                }
+            case "Drive" when result.Value is CloudFile file:
+                await OpenGlobalDriveResultsAsync(query, file);
                 break;
             case "Notes":
                 await ShowWorkspaceModuleAsync("Notes");
@@ -2926,13 +2921,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                 await OpenAllGlobalMailResultsAsync();
                 break;
             case "Drive":
-                if (_workspaceProvider is not null && CanOpenWorkspaceModule())
-                {
-                    var terms = SearchQuery.Parse(SearchText).Text;
-                    IsGlobalSearchOpen = false;
-                    GetOrCreateDriveWorkspace(_workspaceProvider).ShowGlobalSearchResults(terms, _latestDriveSearchResults);
-                    await ShowWorkspaceModuleAsync("Drive");
-                }
+                await OpenGlobalDriveResultsAsync(SearchText);
                 break;
             default:
                 var results = GlobalSearchResults
@@ -2942,6 +2931,24 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                 await ShowWorkspaceModuleAsync(first.Module, results);
                 break;
         }
+    }
+
+    private async Task OpenGlobalDriveResultsAsync(string query, CloudFile? file = null, bool accountOnly = false)
+    {
+        if (_workspaceProvider is null || !CanOpenWorkspaceModule()) return;
+
+        var terms = SearchQuery.Parse(query).Text;
+        var drive = GetOrCreateDriveWorkspace(_workspaceProvider);
+        var filter = accountOnly && file is not null
+            ? drive.AccountFilters.FirstOrDefault(item => item.Account is { } account &&
+                account.AccountId == file.AccountId &&
+                (file.AccountProviderId is null || account.ProviderId == file.AccountProviderId))
+            : null;
+        if (accountOnly && filter is null) return;
+
+        IsGlobalSearchOpen = false;
+        drive.ShowGlobalSearchResults(terms, _latestDriveSearchResults, accountOnly ? null : file, filter);
+        await ShowWorkspaceModuleAsync("Drive");
     }
 
     private Task OpenAllGlobalMailResultsAsync()
@@ -2965,6 +2972,11 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
     private async Task OpenGlobalSearchGroupAsync(GlobalSearchResult result)
     {
+        if (result.Value is CloudFile file)
+        {
+            await OpenGlobalDriveResultsAsync(SearchText, file, accountOnly: true);
+            return;
+        }
         if (result.Module != "Mail")
         {
             await OpenGlobalSearchResultAsync(result);

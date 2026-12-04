@@ -256,7 +256,7 @@ public sealed class DriveWorkspaceViewModel : ViewModelBase
         }
         if (Roots.Count > 0)
         {
-            await SelectDirectoryAsync(Roots[0], preserveGlobalSearch: true, cancellationToken);
+            await SelectDirectoryAsync(Roots[0], isDefaultDirectory: true, cancellationToken);
         }
     }
 
@@ -301,22 +301,23 @@ public sealed class DriveWorkspaceViewModel : ViewModelBase
         }
         if (SelectedDirectory is null && Roots.Count > 0)
         {
-            await SelectDirectoryAsync(Roots[0], preserveGlobalSearch: true, cancellationToken);
+            await SelectDirectoryAsync(Roots[0], isDefaultDirectory: true, cancellationToken);
         }
     }
 
     public Task SelectDirectoryAsync(DriveTreeNode node, CancellationToken cancellationToken = default) =>
-        SelectDirectoryAsync(node, preserveGlobalSearch: false, cancellationToken);
+        SelectDirectoryAsync(node, isDefaultDirectory: false, cancellationToken);
 
     private async Task SelectDirectoryAsync(
-        DriveTreeNode node, bool preserveGlobalSearch, CancellationToken cancellationToken)
+        DriveTreeNode node, bool isDefaultDirectory, CancellationToken cancellationToken)
     {
         if (node.IsPlaceholder || node.Item?.IsFolder == false)
         {
             return;
         }
         var version = ++_navigationVersion;
-        _isLoadingDefaultDirectory = preserveGlobalSearch;
+        if (!isDefaultDirectory) ++_searchVersion;
+        _isLoadingDefaultDirectory = isDefaultDirectory;
         IsNavigating = true;
         try
         {
@@ -325,7 +326,7 @@ public sealed class DriveWorkspaceViewModel : ViewModelBase
             SelectedDirectory = node;
             CollectionUpdates.Reconcile(CurrentItems, Entries(node), static entry => entry.Identity);
             SelectedItem = null;
-            if (!preserveGlobalSearch || _globalSearchFiles is null)
+            if (!isDefaultDirectory)
             {
                 SelectedSearchResult = null;
                 _globalSearchFiles = null;
@@ -472,22 +473,26 @@ public sealed class DriveWorkspaceViewModel : ViewModelBase
     private Task RefreshSelectedAsync() =>
         SelectedDirectory is null ? Task.CompletedTask : RefreshNodeAsync(SelectedDirectory);
 
-    internal void ShowGlobalSearchResults(string query, IReadOnlyList<CloudFile> files)
+    internal void ShowGlobalSearchResults(string query, IReadOnlyList<CloudFile> files,
+        CloudFile? selectedFile = null, DriveAccountFilter? accountFilter = null)
     {
         ++_searchVersion;
-        if (!_isLoadingDefaultDirectory)
-        {
-            ++_navigationVersion;
-            IsNavigating = false;
-        }
+        InvalidateManualNavigation();
         _globalSearchFiles = files;
         SearchQuery = query;
         OperationError = null;
-        SetProperty(ref _selectedAccountFilter, AccountFilters[0], nameof(SelectedAccountFilter));
-        SetSearchResults(files, _accounts);
-        SelectedSearchResult = null;
+        SetProperty(ref _selectedAccountFilter, accountFilter ?? AccountFilters[0], nameof(SelectedAccountFilter));
+        SetSearchResults(files, SelectedSearchAccounts());
+        SelectedSearchResult = selectedFile is null ? null : SearchResults.FirstOrDefault(result => result.File == selectedFile);
         IsSearchMode = true;
         RefreshCommands();
+    }
+
+    private void InvalidateManualNavigation()
+    {
+        if (_isLoadingDefaultDirectory) return;
+        ++_navigationVersion;
+        IsNavigating = false;
     }
 
     private async Task SearchAsync()
@@ -500,6 +505,7 @@ public sealed class DriveWorkspaceViewModel : ViewModelBase
             return;
         }
         var version = _runningSearchVersion = ++_searchVersion;
+        InvalidateManualNavigation();
         _globalSearchFiles = null;
         var selectedAccount = SelectedAccountFilter?.Account;
         var accounts = SelectedSearchAccounts();
@@ -604,7 +610,7 @@ public sealed class DriveWorkspaceViewModel : ViewModelBase
         SelectedSearchResult = null;
         IsSearchMode = false;
         return SelectedDirectory is null && !IsNavigating && Roots.Count > 0
-            ? SelectDirectoryAsync(Roots[0], preserveGlobalSearch: true, CancellationToken.None)
+            ? SelectDirectoryAsync(Roots[0], isDefaultDirectory: true, CancellationToken.None)
             : Task.CompletedTask;
     }
 
