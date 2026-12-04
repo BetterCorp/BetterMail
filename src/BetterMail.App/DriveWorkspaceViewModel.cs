@@ -31,6 +31,7 @@ public sealed class DriveWorkspaceViewModel : ViewModelBase
     private bool _isSearchMode;
     private bool _initialized;
     private bool _isNavigating;
+    private bool _isLoadingDefaultDirectory;
     private int _navigationVersion;
     private int _searchVersion;
     private int _runningSearchVersion;
@@ -315,6 +316,7 @@ public sealed class DriveWorkspaceViewModel : ViewModelBase
             return;
         }
         var version = ++_navigationVersion;
+        _isLoadingDefaultDirectory = preserveGlobalSearch;
         IsNavigating = true;
         try
         {
@@ -332,7 +334,11 @@ public sealed class DriveWorkspaceViewModel : ViewModelBase
         }
         finally
         {
-            if (version == _navigationVersion) IsNavigating = false;
+            if (version == _navigationVersion)
+            {
+                _isLoadingDefaultDirectory = false;
+                IsNavigating = false;
+            }
         }
     }
 
@@ -469,8 +475,11 @@ public sealed class DriveWorkspaceViewModel : ViewModelBase
     internal void ShowGlobalSearchResults(string query, IReadOnlyList<CloudFile> files)
     {
         ++_searchVersion;
-        ++_navigationVersion;
-        IsNavigating = false;
+        if (!_isLoadingDefaultDirectory)
+        {
+            ++_navigationVersion;
+            IsNavigating = false;
+        }
         _globalSearchFiles = files;
         SearchQuery = query;
         OperationError = null;
@@ -594,7 +603,9 @@ public sealed class DriveWorkspaceViewModel : ViewModelBase
         SearchResults.Clear();
         SelectedSearchResult = null;
         IsSearchMode = false;
-        return Task.CompletedTask;
+        return SelectedDirectory is null && !IsNavigating && Roots.Count > 0
+            ? SelectDirectoryAsync(Roots[0], preserveGlobalSearch: true, CancellationToken.None)
+            : Task.CompletedTask;
     }
 
     private async Task CreateFolderAsync()

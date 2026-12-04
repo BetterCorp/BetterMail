@@ -1597,8 +1597,10 @@ public sealed class MainWindowViewModelTests
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
     }
 
-    [Fact]
-    public async Task CompletedDriveSearchOpensWhileTheFirstDirectoryLoads()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompletedDriveSearchOpensWhileTheFirstDirectoryLoads(bool driveAlreadyOpening)
     {
         var token = TestContext.Current.CancellationToken;
         var directory = Path.Combine(Path.GetTempPath(), $"bettermail-drive-search-{Guid.NewGuid():N}");
@@ -1618,6 +1620,9 @@ public sealed class MainWindowViewModelTests
             vm.SearchText = "type:drive in:Projects Budget";
             await ((AsyncCommand)vm.SearchCommand).ExecuteAsync();
 
+            var openingDrive = driveAlreadyOpening
+                ? ((AsyncCommand)vm.ShowFilesCommand).ExecuteAsync()
+                : Task.CompletedTask;
             var submit = ((AsyncCommand)vm.SubmitGlobalSearchCommand).ExecuteAsync();
             DriveWorkspaceViewModel drive;
             try
@@ -1633,11 +1638,14 @@ public sealed class MainWindowViewModelTests
             finally
             {
                 releaseDirectory.TrySetResult();
-                await submit.WaitAsync(token);
+                await Task.WhenAll(openingDrive, submit).WaitAsync(token);
             }
             Assert.True(drive.IsSearchMode);
             Assert.NotNull(drive.SelectedDirectory);
             Assert.Equal(file, Assert.Single(drive.SearchResults).File);
+            await ((AsyncCommand)drive.ClearSearchCommand).ExecuteAsync();
+            Assert.False(drive.IsSearchMode);
+            Assert.Equal("plan.txt", Assert.Single(drive.CurrentItems).Item.Name);
         }
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
     }
