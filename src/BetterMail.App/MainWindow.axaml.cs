@@ -72,6 +72,7 @@ public sealed partial class MainWindow : Window
         DataContextChanged += (_, _) => BindViewModel(DataContext as MainWindowViewModel);
         SizeChanged += (_, args) => { ApplyResponsiveLayout(args.NewSize.Width); _viewModel?.SetPeopleViewportWidth(args.NewSize.Width - 110); };
         KeyDown += MainWindowKeyDown;
+        FolderPane.AddHandler(KeyDownEvent, FolderPaneKeyDown, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         MessageList.AddHandler(ScrollViewer.ScrollChangedEvent, MessageListScrollChanged);
         Closing += (_, _) =>
         {
@@ -235,6 +236,70 @@ public sealed partial class MainWindow : Window
         _ => throw new ArgumentOutOfRangeException(nameof(length))
     };
 
+    private void FolderSearchChanging(object? sender, TextChangingEventArgs args) => RefreshFolderMatches();
+
+    private void RefreshFolderMatches(FolderMatch? previous = null)
+    {
+        var query = FolderSearch.Text?.Trim() ?? "";
+        var matches = _viewModel?.FindFolders(query) ?? [];
+        FolderBrowser.IsVisible = query.Length == 0;
+        ClearFolderSearch.IsVisible = query.Length > 0;
+        NoFolderMatches.IsVisible = query.Length > 0 && matches.Count == 0;
+        FolderMatches.IsVisible = matches.Count > 0;
+        FolderMatches.ItemsSource = matches;
+        var retained = previous is null ? null : matches.FirstOrDefault(match =>
+            match.Item.MailboxId == previous.Item.MailboxId && match.Item.ProviderId == previous.Item.ProviderId);
+        FolderMatches.SelectedItem = retained ?? matches.FirstOrDefault();
+        if (FolderMatches.SelectedIndex >= 0) FolderMatches.ScrollIntoView(FolderMatches.SelectedIndex);
+    }
+
+    private void ClearFolderSearchClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs args)
+    {
+        FolderSearch.Clear();
+        FolderSearch.Focus();
+    }
+
+    private void FolderPaneKeyDown(object? sender, KeyEventArgs args)
+    {
+        if (args.KeyModifiers != KeyModifiers.None || FolderBrowser.IsVisible) return;
+        if (args.Key == Key.Escape)
+        {
+            FolderSearch.Clear();
+            FolderSearch.Focus();
+        }
+        else if (FolderSearch.IsFocused && args.Key is Key.Up or Key.Down && FolderMatches.ItemCount > 0)
+        {
+            var next = FolderMatches.SelectedIndex + (args.Key == Key.Down ? 1 : -1);
+            FolderMatches.SelectedIndex = Math.Clamp(next, 0, FolderMatches.ItemCount - 1);
+            FolderMatches.ScrollIntoView(FolderMatches.SelectedIndex);
+        }
+        else if (FolderSearch.IsFocused && args.Key == Key.Enter)
+        {
+            if (FolderMatches.SelectedItem is FolderMatch match) OpenFolderMatch(match);
+        }
+        else return;
+        args.Handled = true;
+    }
+
+    private void FolderMatchClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs args)
+    {
+        if (sender is Button { DataContext: FolderMatch match }) OpenFolderMatch(match);
+    }
+
+    private void OpenFolderMatch(FolderMatch match)
+    {
+        // Sync can replace or remove the selected item while the user is typing.
+        if (_viewModel?.FindFolder(match.Item.MailboxId, match.Item.ProviderId) is not { } folder)
+        {
+            RefreshFolderMatches();
+            return;
+        }
+        FolderSearch.Clear();
+        ShowMessageList();
+        _viewModel.SelectFolderCommand.Execute(folder);
+        (_viewModel.IsDraftsView ? DraftList : MessageList).Focus();
+    }
+
     private void FolderToggleClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs args)
     {
         _showFolders = !_showFolders;
@@ -242,7 +307,9 @@ public sealed partial class MainWindow : Window
         UpdateMailPanes();
     }
 
-    private void FolderSelectedClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs args)
+    private void FolderSelectedClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs args) => ShowMessageList();
+
+    private void ShowMessageList()
     {
         foreach (var tree in FolderPane.GetVisualDescendants().OfType<TreeView>())
         {
@@ -537,6 +604,17 @@ public sealed partial class MainWindow : Window
         var hasMailBackStage = _layoutMode != ResponsiveLayoutMode.Wide &&
                                (_showFolders || (_layoutMode == ResponsiveLayoutMode.Phone && _showPhoneMessage));
         var focusedElement = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
+        if (args.Key == Key.Y && args.KeyModifiers == KeyModifiers.Control && _viewModel.ShowMailSurface &&
+            !_viewModel.IsGlobalSearchOpen && focusedElement is not TextBox && args.Source is not TextBox)
+        {
+            _showFolders = _layoutMode != ResponsiveLayoutMode.Wide;
+            UpdateMailPanes();
+            FolderSearch.Focus();
+            FolderSearch.SelectAll();
+            args.Handled = true;
+            return;
+        }
+        if (FolderPane.IsKeyboardFocusWithin && args.Key is Key.Delete or Key.Back) return;
         var action = ShellActionFor(
             args.Key,
             _viewModel.IsMailModule,
@@ -1106,6 +1184,10 @@ public sealed partial class MainWindow : Window
             or nameof(MainWindowViewModel.ActiveModule))
         {
             UpdateMailPanes();
+        }
+        if (args.PropertyName == nameof(MainWindowViewModel.Folders) && !FolderBrowser.IsVisible)
+        {
+            RefreshFolderMatches(FolderMatches.SelectedItem as FolderMatch);
         }
         if (args.PropertyName == nameof(MainWindowViewModel.HasMoreMessages))
         {

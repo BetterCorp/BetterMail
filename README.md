@@ -36,6 +36,13 @@ locally so selecting messages and searching does not depend on provider round tr
 Google Calendar, Contacts, Tasks, and Drive are not implemented yet. A Google account therefore
 appears in mail views, but not in Microsoft-only workspace modules.
 
+## Finding a folder
+
+In Mail, press **Ctrl+Y** or use **Find folder** in the folder pane. Type part of a folder
+name, parent path or mailbox address. Combine terms such as `support invoices` to narrow
+the list. Use **↑** and **↓** to choose a result, **Enter** to open it or **Esc** to clear
+the filter. The shortcut leaves text editing and global search alone.
+
 ## Screenshots
 
 > [!NOTE]

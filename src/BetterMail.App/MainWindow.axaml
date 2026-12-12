@@ -397,9 +397,36 @@
             Background="{DynamicResource BetterMailSidebarBrush}"
             BorderBrush="{DynamicResource BetterMailDividerBrush}"
             BorderThickness="0,0,1,0">
-      <Grid RowDefinitions="Auto,*">
+      <Grid RowDefinitions="Auto,Auto,*">
         <TextBlock Text="Mail" FontSize="20" FontWeight="SemiBold" Margin="16,14,12,10" />
-        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+        <TextBox x:Name="FolderSearch" Grid.Row="1" Classes="moduleSearch" Margin="10,0,10,6"
+                 PlaceholderText="Find folder (Ctrl+Y)" TextChanging="FolderSearchChanging"
+                 AutomationProperties.Name="Find a mail folder"
+                 AutomationProperties.HelpText="Search by name, path or mailbox. Use Up and Down to choose, Enter to open and Escape to clear.">
+          <TextBox.InnerRightContent>
+            <Button x:Name="ClearFolderSearch" Content="×" Padding="6,0" IsVisible="False"
+                    Click="ClearFolderSearchClicked" AutomationProperties.Name="Clear folder search" />
+          </TextBox.InnerRightContent>
+        </TextBox>
+        <TextBlock x:Name="NoFolderMatches" Grid.Row="2" Margin="16,8" Text="No matching folders"
+                   IsVisible="False" Foreground="{DynamicResource BetterMailMutedBrush}" />
+        <ListBox x:Name="FolderMatches" Grid.Row="2" Classes="workspaceList" Margin="6,0"
+                 IsVisible="False" AutomationProperties.Name="Matching folders">
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="app:FolderMatch">
+              <Button Classes="workspaceItem" Click="FolderMatchClicked" HorizontalAlignment="Stretch"
+                      Padding="10,6" ToolTip.Tip="{Binding Location}" AutomationProperties.Name="{Binding Location}">
+                <StackPanel>
+                  <TextBlock Text="{Binding Item.DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                  <TextBlock Text="{Binding Address}" FontSize="11" TextTrimming="CharacterEllipsis" />
+                  <TextBlock Text="{Binding Path}" FontSize="11" TextTrimming="CharacterEllipsis"
+                             Foreground="{DynamicResource BetterMailMutedBrush}" />
+                </StackPanel>
+              </Button>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+        <ScrollViewer x:Name="FolderBrowser" Grid.Row="2" VerticalScrollBarVisibility="Auto">
           <StackPanel Margin="10,0,10,12" Spacing="2">
             <TextBlock Text="FAVORITES" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource BetterMailMutedBrush}" Margin="4,8,4,3" />
             <Button Classes="folder" Classes.selected="{Binding IsUnifiedInbox}" Command="{Binding ShowUnifiedInboxCommand}" Click="FolderSelectedClicked"
@@ -545,7 +572,7 @@
         <Grid Grid.Row="1">
           <TextBlock Text="Loading messages…" IsVisible="{Binding IsLoadingMessages}"
                      HorizontalAlignment="Center" VerticalAlignment="Top" Margin="12" ZIndex="1" />
-          <ListBox x:Name="MessageList" ItemsSource="{Binding Messages}"
+          <ListBox x:Name="MessageList" Focusable="True" ItemsSource="{Binding Messages}"
                    SelectionMode="Multiple"
                    AutoScrollToSelectedItem="False"
                    IsVisible="{Binding IsMessageListView}"
@@ -771,7 +798,7 @@
                   Padding="14,6"
                   AutomationProperties.Name="Load older messages" />
 
-          <ListBox ItemsSource="{Binding VisibleDrafts}"
+          <ListBox x:Name="DraftList" Focusable="True" ItemsSource="{Binding VisibleDrafts}"
                    Grid.RowSpan="2"
                    IsVisible="{Binding ShowDraftRows}"
                    ScrollViewer.HorizontalScrollBarVisibility="Disabled"
