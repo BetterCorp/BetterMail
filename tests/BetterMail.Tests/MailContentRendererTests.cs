@@ -7,6 +7,24 @@ namespace BetterMail.Tests;
 
 public sealed class MailContentRendererTests
 {
+    [Theory]
+    [InlineData("logo", "logo")]
+    [InlineData("<Logo>", " logo ")]
+    public void DuplicateSenderContentIdsDoNotPreventRendering(string firstId, string secondId)
+    {
+        var attachments = new MailAttachment[]
+        {
+            new("first", "first.png", "image/png", 3, true, firstId, [1, 2, 3]),
+            new("second", "second.png", "image/png", 3, true, secondId, [4, 5, 6])
+        };
+
+        var html = new MailContentRenderer().RenderDocument("<p>Message</p><img src='cid:logo'>", true, attachments);
+
+        Assert.Contains("<p>Message</p>", html);
+        Assert.Contains("data:image/png;base64,AQID", html);
+        Assert.DoesNotContain("data:image/png;base64,BAUG", html);
+    }
+
     [Fact]
     public void EmailFilePreviewBoundsRepeatedInlineImageExpansion()
     {
