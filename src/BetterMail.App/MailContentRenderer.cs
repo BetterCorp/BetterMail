@@ -320,6 +320,9 @@ public sealed class MailContentRenderer
         var document = _sanitizer.SanitizeDom(content);
         var inlineImages = attachments
             .Where(static attachment => attachment.IsInline && !string.IsNullOrWhiteSpace(attachment.ContentId))
+            // MIME Content-IDs are sender-controlled and need not be unique.
+            // Match after normalization, using the first part consistently.
+            .DistinctBy(static attachment => NormalizeContentId(attachment.ContentId!), StringComparer.OrdinalIgnoreCase)
             .ToDictionary(static attachment => NormalizeContentId(attachment.ContentId!), StringComparer.OrdinalIgnoreCase);
 
         foreach (var link in document.QuerySelectorAll("a[href]"))

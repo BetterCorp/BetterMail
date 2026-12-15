@@ -959,7 +959,7 @@ public sealed partial class Microsoft365MailProvider : IMailProvider, ISharedMai
 
     private async Task<HttpRequestMessage> CreateRequestAsync(MailAccount account, HttpMethod method, string endpoint, CancellationToken cancellationToken)
     {
-        var request = new HttpRequestMessage(method, endpoint);
+        var request = new HttpRequestMessage(method, GraphRequestUri.Resolve(endpoint));
         request.Headers.Authorization = new AuthenticationHeaderValue(
             "Bearer",
             await _getAccessToken(account.AccountId, cancellationToken).ConfigureAwait(false));

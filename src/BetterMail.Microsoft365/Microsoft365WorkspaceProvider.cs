@@ -705,7 +705,7 @@ public sealed partial class Microsoft365WorkspaceProvider(
         IEnumerable<string> scopes,
         CancellationToken cancellationToken)
     {
-        var request = new HttpRequestMessage(method, endpoint);
+        var request = new HttpRequestMessage(method, GraphRequestUri.Resolve(endpoint));
         request.Headers.Authorization = new AuthenticationHeaderValue(
             "Bearer",
             await authentication.GetAccessTokenAsync(account.AccountId, scopes, cancellationToken));
