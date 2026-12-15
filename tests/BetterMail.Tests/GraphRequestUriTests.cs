@@ -60,7 +60,7 @@ public sealed class GraphRequestUriTests
         if (allowed)
         {
             Assert.Empty(await provider.GetFoldersAsync(account, mailbox, TestContext.Current.CancellationToken));
-            Assert.Equal(nextLink, handler.LastUri!.AbsoluteUri);
+            Assert.Equal(nextLink, handler.RequestUris[1].AbsoluteUri);
         }
         else
         {
@@ -68,19 +68,20 @@ public sealed class GraphRequestUriTests
                 account, mailbox, TestContext.Current.CancellationToken));
         }
 
-        Assert.Equal(allowed ? 2 : 1, handler.Requests);
+        // Successful discovery also resolves the five optional well-known folder aliases.
+        Assert.Equal(allowed ? 7 : 1, handler.Requests);
         Assert.Equal(handler.Requests, tokenRequests);
     }
 
     private sealed class RecordingHandler(string? nextLink = null) : HttpMessageHandler
     {
         internal int Requests { get; private set; }
-        internal Uri? LastUri { get; private set; }
+        internal List<Uri> RequestUris { get; } = [];
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Requests++;
-            LastUri = request.RequestUri;
+            RequestUris.Add(request.RequestUri!);
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(Requests == 1 && nextLink is not null
@@ -89,7 +90,9 @@ public sealed class GraphRequestUriTests
                         ["value"] = Array.Empty<object>(),
                         ["@odata.nextLink"] = nextLink
                     })
-                    : "{\"value\":[]}")
+                    : request.RequestUri!.Query == "?$select=id"
+                        ? "{\"id\":\"alias\"}"
+                        : "{\"value\":[]}")
             });
         }
     }
