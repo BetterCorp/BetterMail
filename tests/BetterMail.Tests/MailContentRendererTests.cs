@@ -39,6 +39,31 @@ public sealed class MailContentRendererTests
         Assert.Contains("Inline picture unavailable", html);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void EmailFilePreviewSharesInlineImageBudgetInDocumentOrder(bool firstIsCid, bool secondIsCid)
+    {
+        const string pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPQSd4CAAICAUTU4SQkAAAAAElFTkSuQmCC";
+        const string data = "data:image/png;base64," + pixel;
+        var bytes = Convert.FromBase64String(pixel);
+        var inline = new MailAttachment("image", "pixel.png", "image/png", bytes.Length, true, "pixel", bytes);
+        var first = firstIsCid ? "cid:pixel" : data;
+        var second = secondIsCid ? "cid:pixel" : data;
+
+        var html = new MailContentRenderer().RenderDocument(
+            $"<img alt='First' src='{first}'><img alt='Second' src='{second}'><img src='{data}'>",
+            true, [inline], maxInlineImageCharacters: data.Length, detectHtml: false);
+
+        var document = new HtmlParser().ParseDocument(html);
+        var image = Assert.Single(document.QuerySelectorAll("img"));
+        Assert.Equal("First", image.GetAttribute("alt"));
+        Assert.Equal(data, image.GetAttribute("src"));
+        var placeholder = Assert.Single(document.QuerySelectorAll(".mail-image-placeholder"));
+        Assert.Equal("Inline picture unavailable: Second", placeholder.TextContent);
+    }
+
     [Fact]
     public void EmailFilePreviewKeepsPlainMimeMarkupAsText()
     {

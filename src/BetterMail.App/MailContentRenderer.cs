@@ -343,10 +343,22 @@ public sealed class MailContentRenderer
             link.SetAttribute("href", uri.AbsoluteUri);
         }
 
-        long inlineImageCharacters = 0;
+        long remainingInlineImageCharacters = maxInlineImageCharacters;
+        bool TryReserveInlineImage(long length)
+        {
+            if (length > remainingInlineImageCharacters)
+            {
+                return false;
+            }
+
+            remainingInlineImageCharacters -= length;
+            return true;
+        }
+
         foreach (var image in document.QuerySelectorAll("img").ToArray())
         {
-            var source = image.GetAttribute("src")?.Trim();
+            var originalSource = image.GetAttribute("src");
+            var source = originalSource?.Trim();
             if (IsRemoteSource(source))
             {
                 if (!allowRemoteContent)
@@ -368,10 +380,9 @@ public sealed class MailContentRenderer
                     SafeInlineImageTypes.Contains(attachment.ContentType))
                 {
                     var dataLength = 13L + attachment.ContentType.Length + ((bytes.Length + 2L) / 3L * 4L);
-                    if (dataLength <= maxInlineImageCharacters - inlineImageCharacters)
+                    if (TryReserveInlineImage(dataLength))
                     {
                         image.SetAttribute("src", $"data:{attachment.ContentType};base64,{Convert.ToBase64String(bytes)}");
-                        inlineImageCharacters += dataLength;
                     }
                     else
                     {
@@ -387,6 +398,10 @@ public sealed class MailContentRenderer
 
             if (IsSafeDataImage(source))
             {
+                if (!TryReserveInlineImage(originalSource!.Length))
+                {
+                    ReplaceImageWithPlaceholder(document, image, "Inline picture unavailable");
+                }
                 continue;
             }
 
