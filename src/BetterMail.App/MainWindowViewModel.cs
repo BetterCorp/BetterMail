@@ -205,6 +205,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         IDesktopNotificationService? desktopNotificationService = null,
         Func<TimeSpan, CancellationToken, Task>? waitForMarkRead = null)
     {
+        Folders.CollectionChanged += (_, _) => _folderIndex = null;
         _store = store;
         _dataDirectory = dataDirectory;
         _applyTheme = applyTheme;
@@ -2711,8 +2712,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         {
             return false;
         }
-        var folder = Folders.FirstOrDefault(candidate =>
-            candidate.MailboxId == message.MailboxId && candidate.ProviderId == message.FolderId);
+        var folder = FindFolder(message.MailboxId, message.FolderId);
         return IsFolderIncludedInSearch(folder, message.MailboxId);
     }
 
@@ -2731,25 +2731,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         string.Equals(folder?.DisplayName, "Junk Email", StringComparison.OrdinalIgnoreCase);
 
     internal bool IsMessageInJunk(MailMessage message) =>
-        IsJunkFolder(Folders.FirstOrDefault(folder =>
-            folder.MailboxId == message.MailboxId && folder.ProviderId == message.FolderId));
-
-    private bool IsArchiveFolder(MailFolderItem? folder)
-    {
-        while (folder is not null)
-        {
-            if (string.Equals(folder.WellKnownName, "archive", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(folder.DisplayName, "Archive", StringComparison.OrdinalIgnoreCase) ||
-                folder.DisplayName.StartsWith("Online Archive", StringComparison.OrdinalIgnoreCase) ||
-                folder.DisplayName.StartsWith("In-Place Archive", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-            folder = Folders.FirstOrDefault(candidate =>
-                candidate.MailboxId == folder.MailboxId && candidate.ProviderId == folder.ParentProviderId);
-        }
-        return false;
-    }
+        IsJunkFolder(FindFolder(message.MailboxId, message.FolderId));
 
     private bool IsArchiveMailbox(string mailboxId)
     {
@@ -2766,21 +2748,6 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         message,
         SortAt: message.ReceivedAt,
         Badge: MailFolderPath(message.MailboxId, message.FolderId));
-
-    private string MailFolderPath(string mailboxId, string folderProviderId)
-    {
-        var folders = Folders.Where(candidate => candidate.MailboxId == mailboxId)
-            .ToDictionary(static folder => folder.ProviderId, StringComparer.Ordinal);
-        var parts = new Stack<string>();
-        var folderId = folderProviderId;
-        var visited = new HashSet<string>(StringComparer.Ordinal);
-        while (visited.Add(folderId) && folders.TryGetValue(folderId, out var folder))
-        {
-            parts.Push(folder.DisplayName);
-            folderId = folder.ParentProviderId ?? "";
-        }
-        return parts.Count == 0 ? "Unknown folder" : string.Join(" / ", parts);
-    }
 
     internal string MailLocation(MailMessage message)
     {
@@ -3265,25 +3232,34 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                 filtersChanged |= Folders[index].Update(refreshed[index].Folder, refreshed[index].MailboxDisplayName);
             }
         }
-        if (filtersChanged && !IsGlobalSearchOpen && !IsSearchResultsView)
+        if (filtersChanged)
         {
-            RebuildSearchFilters();
+            RaisePropertyChanged(nameof(Folders));
+            if (!IsGlobalSearchOpen && !IsSearchResultsView) RebuildSearchFilters();
         }
     }
 
-    private static IReadOnlyList<MailFolderNode> BuildFolderTree(IEnumerable<MailFolderItem> source)
+    internal static IReadOnlyList<MailFolderNode> BuildFolderTree(IEnumerable<MailFolderItem> source)
     {
         var folders = source.ToArray();
         var ids = folders.Select(static folder => folder.ProviderId).ToHashSet(StringComparer.Ordinal);
         var children = folders.ToLookup(static folder => folder.ParentProviderId, StringComparer.Ordinal);
 
-        MailFolderNode Build(MailFolderItem folder) =>
-            new(folder, children[folder.ProviderId].Select(Build).ToArray());
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        MailFolderNode Build(MailFolderItem folder)
+        {
+            visited.Add(folder.ProviderId);
+            return new(folder, children[folder.ProviderId]
+                .Where(child => !visited.Contains(child.ProviderId)).Select(Build).ToArray());
+        }
 
-        return folders
+        var roots = folders
             .Where(folder => folder.ParentProviderId is null || !ids.Contains(folder.ParentProviderId))
-            .Select(Build)
-            .ToArray();
+            .Select(Build).ToList();
+        // A cycle has no natural root. Keep its folders reachable exactly once.
+        foreach (var folder in folders)
+            if (!visited.Contains(folder.ProviderId)) roots.Add(Build(folder));
+        return roots;
     }
 
     private void SetSelectedFolder(MailFolderItem? folder)

@@ -41,7 +41,7 @@ Status: `[ ]` queued, `[-]` in progress, `[x]` verified complete, `[!]` blocked 
 - [x] Persist mailbox sync health, show cached-history limits and retry/re-authentication guidance, and hold ambiguous sends for review across restart.
 - [ ] Extend cancellation and structured error guidance across every workspace operation.
 - [ ] Finish shared-mailbox send/read validation for Send As and Send on behalf failure cases.
-- [-] Add keyboard commands for compose, reply, reply-all, forward, delete, archive, search, folders, next/previous message, and escape/back. All listed commands except dedicated keyboard folder navigation are verified.
+- [x] Add keyboard commands for compose, reply, reply-all, forward, delete, archive, search, folders, next/previous message, and escape/back. Ctrl+Y opens the folder finder. The offline UI preview verifies typing, Escape, arrow selection and Enter across responsive layouts.
 
 ## Evidence investigation
 
